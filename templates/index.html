@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CryptoTracker — Real-Time Cryptocurrency Market Intelligence</title>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+
+<!-- Mobile top bar (hamburger) -->
+<div class="mobile-topbar">
+  <button id="hamburgerBtn" class="icon-btn" aria-label="Open menu"><i class="fa-solid fa-bars"></i></button>
+  <div class="brand-mini"><span class="pulse-dot"></span>CryptoTracker</div>
+  <div style="width:40px"></div>
+</div>
+
+<div class="app-shell">
+
+  <!-- SIDEBAR -->
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">
+      <span class="pulse-dot"></span>
+      <div>
+        <div class="brand-name">CryptoTracker</div>
+        <div class="brand-sub">Market Intelligence</div>
+      </div>
+    </div>
+
+    <nav class="nav-links">
+      <a href="#" class="nav-link active" data-page="dashboard"><i class="fa-solid fa-gauge-high"></i> Dashboard</a>
+      <a href="#" class="nav-link" data-page="trending"><i class="fa-solid fa-fire"></i> Trending</a>
+      <a href="#" class="nav-link" data-page="gainers"><i class="fa-solid fa-arrow-trend-up"></i> Top Gainers</a>
+      <a href="#" class="nav-link" data-page="losers"><i class="fa-solid fa-arrow-trend-down"></i> Top Losers</a>
+      <a href="#" class="nav-link" data-page="market"><i class="fa-solid fa-table-list"></i> Market</a>
+      <a href="#" class="nav-link" data-page="analytics"><i class="fa-solid fa-chart-line"></i> Analytics</a>
+    </nav>
+
+    <div class="nav-footer">
+      <a href="#" class="nav-link" data-page="settings"><i class="fa-solid fa-gear"></i> Settings</a>
+      <a href="#" class="nav-link" data-page="about"><i class="fa-solid fa-circle-info"></i> About</a>
+    </div>
+  </aside>
+
+  <div class="sidebar-overlay" id="sidebarOverlay"></div>
+
+  <!-- MAIN -->
+  <main class="main">
+
+    <!-- TOP BAR -->
+    <header class="topbar">
+      <div class="topbar-title">
+        <h1 id="pageTitle">Dashboard</h1>
+        <p id="lastUpdated" class="muted">Live data not loaded yet</p>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="search-box">
+          <i class="fa-solid fa-magnifying-glass"></i>
+          <input type="text" id="searchInput" placeholder="Search coin or symbol...">
+        </div>
+
+        <select
+            id="currencySelect"
+            class="currency-select"
+            aria-label="Select currency"
+        >
+
+            <option value="usd" selected>
+                US Dollar (USD)
+            </option>
+
+            <option value="inr">
+                Indian Rupee (INR)
+            </option>
+
+            <option value="eur">
+                Euro (EUR)
+            </option>
+
+            <option value="gbp">
+                British Pound (GBP)
+            </option>
+
+            <option value="jpy">
+                Japanese Yen (JPY)
+            </option>
+
+            <option value="aud">
+                Australian Dollar (AUD)
+            </option>
+
+            <option value="cad">
+                Canadian Dollar (CAD)
+            </option>
+
+            <option value="sgd">
+                Singapore Dollar (SGD)
+            </option>
+
+            <option value="rub">
+                Russian Ruble (RUB)
+            </option>
+
+            <option value="cny">
+                Chinese Yuan (CNY)
+            </option>
+
+            <option value="chf">
+                Swiss Franc (CHF)
+            </option>
+
+            <option value="krw">
+                South Korean Won (KRW)
+            </option>
+
+            <option value="aed">
+                UAE Dirham (AED)
+            </option>
+
+            <option value="brl">
+                Brazilian Real (BRL)
+            </option>
+
+            <option value="mxn">
+                Mexican Peso (MXN)
+            </option>
+
+            <option value="zar">
+                South African Rand (ZAR)
+            </option>
+
+            <option value="try">
+                Turkish Lira (TRY)
+            </option>
+
+            <option value="sek">
+                Swedish Krona (SEK)
+            </option>
+
+            <option value="nok">
+                Norwegian Krone (NOK)
+            </option>
+
+            <option value="dkk">
+                Danish Krone (DKK)
+            </option>
+
+            <option value="nzd">
+                New Zealand Dollar (NZD)
+            </option>
+
+            <option value="hkd">
+                Hong Kong Dollar (HKD)
+            </option>
+
+            <option value="pln">
+                Polish Zloty (PLN)
+            </option>
+
+            <option value="thb">
+                Thai Baht (THB)
+            </option>
+
+        </select>
+        <button id="refreshBtn" class="btn btn-primary">
+          <i class="fa-solid fa-rotate"></i> <span>Refresh</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- DASHBOARD PAGE -->
+    <section class="page active" id="page-dashboard">
+      <div class="card-grid" id="summaryCards">
+        <!-- skeleton / cards injected by JS -->
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Market Overview</h2>
+          <span class="pill" id="overviewCount">— coins tracked</span>
+        </div>
+        <div class="chart-wrap"><canvas id="overviewChart"></canvas></div>
+      </div>
+    </section>
+
+    <!-- TRENDING PAGE -->
+    <section class="page" id="page-trending">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Trending Coins</h2>
+          <span class="pill">By market cap</span>
+        </div>
+        <div class="coin-grid" id="trendingGrid"></div>
+      </div>
+    </section>
+
+    <!-- GAINERS PAGE -->
+    <section class="page" id="page-gainers">
+      <div class="panel">
+        <div class="panel-head">
+          <h2><i class="fa-solid fa-arrow-trend-up up-color"></i> Top 10 Gainers (24h)</h2>
+          <button class="btn btn-ghost" data-export="gainers"><i class="fa-solid fa-download"></i> Export CSV</button>
+        </div>
+        <div class="chart-wrap"><canvas id="gainersChart"></canvas></div>
+        <div class="table-wrap">
+          <table class="data-table" id="gainersTable">
+            <thead><tr><th>Rank</th><th>Coin</th><th>Symbol</th><th>Price</th><th>24h Change</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- LOSERS PAGE -->
+    <section class="page" id="page-losers">
+      <div class="panel">
+        <div class="panel-head">
+          <h2><i class="fa-solid fa-arrow-trend-down down-color"></i> Top 10 Losers (24h)</h2>
+          <button class="btn btn-ghost" data-export="losers"><i class="fa-solid fa-download"></i> Export CSV</button>
+        </div>
+        <div class="chart-wrap"><canvas id="losersChart"></canvas></div>
+        <div class="table-wrap">
+          <table class="data-table" id="losersTable">
+            <thead><tr><th>Rank</th><th>Coin</th><th>Symbol</th><th>Price</th><th>24h Change</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- MARKET TABLE PAGE -->
+    <section class="page" id="page-market">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Cryptocurrency Market</h2>
+          <button class="btn btn-ghost" data-export="all"><i class="fa-solid fa-download"></i> Export CSV</button>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table sortable" id="marketTable">
+            <thead>
+              <tr>
+                <th data-sort="rank">Rank</th>
+                <th data-sort="name">Coin</th>
+                <th data-sort="symbol">Symbol</th>
+                <th data-sort="current_price">Price</th>
+                <th data-sort="market_cap">Market Cap</th>
+                <th data-sort="price_change_percentage_24h">24h Change</th>
+                <th data-sort="ath">ATH</th>
+                <th data-sort="atl">ATL</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="pagination" id="pagination"></div>
+      </div>
+    </section>
+
+    <!-- ANALYTICS PAGE -->
+    <section class="page" id="page-analytics">
+      <div class="panel">
+        <div class="panel-head"><h2>Market Comparison</h2></div>
+        <div class="chart-wrap"><canvas id="comparisonChart"></canvas></div>
+      </div>
+    </section>
+
+    <section class="page" id="page-settings">
+    
+      <div class="settings-grid">
+    
+        <!-- Currency Settings -->
+        <div class="panel settings-card">
+    
+          <div class="settings-card-head">
+            <div>
+              <h2>
+                <i class="fa-solid fa-coins"></i>
+                Currency Preferences
+              </h2>
+    
+              <p class="muted">
+                Choose the default currency for market prices.
+              </p>
+            </div>
+          </div>
+    
+          <div class="setting-row">
+    
+            <div>
+              <h3>Display Currency</h3>
+              <p class="muted">
+                Select the currency used across the dashboard.
+              </p>
+            </div>
+    
+            <select id="settingsCurrencySelect" class="currency-select">
+              {% for c in currencies %}
+              <option value="{{ c }}">
+                {{ c.upper() }}
+              </option>
+              {% endfor %}
+            </select>
+    
+          </div>
+    
+        </div>
+    
+    
+        <!-- Refresh Settings -->
+        <div class="panel settings-card">
+    
+          <div class="settings-card-head">
+            <div>
+              <h2>
+                <i class="fa-solid fa-rotate"></i>
+                Data Refresh
+              </h2>
+    
+              <p class="muted">
+                Control how cryptocurrency data is refreshed.
+              </p>
+            </div>
+          </div>
+    
+    
+          <div class="setting-row">
+    
+            <div>
+              <h3>Auto Refresh</h3>
+    
+              <p class="muted">
+                Automatically refresh live cryptocurrency market data.
+              </p>
+            </div>
+    
+            <label class="switch">
+    
+              <input type="checkbox" id="autoRefreshToggle">
+    
+              <span class="slider"></span>
+    
+            </label>
+    
+          </div>
+    
+    
+          <div class="setting-row">
+    
+            <div>
+              <h3>Refresh Interval</h3>
+    
+              <p class="muted">
+                Select how frequently market data should update.
+              </p>
+            </div>
+    
+            <select id="refreshIntervalSelect" class="currency-select">
+    
+              <option value="30">30 Seconds</option>
+    
+              <option value="60" selected>1 Minute</option>
+    
+              <option value="120">2 Minutes</option>
+    
+              <option value="300">5 Minutes</option>
+    
+            </select>
+    
+          </div>
+    
+        </div>
+    
+    
+        <!-- Display Settings -->
+        <div class="panel settings-card">
+    
+          <div class="settings-card-head">
+    
+            <div>
+    
+              <h2>
+                <i class="fa-solid fa-display"></i>
+                Display Settings
+              </h2>
+    
+              <p class="muted">
+                Customize how market information is displayed.
+              </p>
+    
+            </div>
+    
+          </div>
+    
+    
+          <div class="setting-row">
+    
+            <div>
+    
+              <h3>Market Table Rows</h3>
+    
+              <p class="muted">
+                Number of cryptocurrencies displayed per page.
+              </p>
+    
+            </div>
+    
+            <select id="pageSizeSelect" class="currency-select">
+    
+              <option value="10">10 Rows</option>
+    
+              <option value="20" selected>20 Rows</option>
+    
+              <option value="25">25 Rows</option>
+    
+              <option value="50">50 Rows</option>
+    
+            </select>
+    
+          </div>
+    
+        </div>
+    
+    
+        <!-- API Information -->
+        <div class="panel settings-card">
+    
+          <div class="settings-card-head">
+    
+            <div>
+    
+              <h2>
+                <i class="fa-solid fa-server"></i>
+                Data Source
+              </h2>
+    
+              <p class="muted">
+                Information about the cryptocurrency market data provider.
+              </p>
+    
+            </div>
+    
+          </div>
+    
+    
+          <div class="api-info">
+    
+            <div class="api-status">
+    
+              <span class="status-dot"></span>
+    
+              <span>Live Data Connection</span>
+    
+            </div>
+    
+    
+            <div class="api-detail">
+    
+              <span>Provider</span>
+    
+              <strong>CoinGecko API</strong>
+    
+            </div>
+    
+    
+            <div class="api-detail">
+    
+              <span>Market Coverage</span>
+    
+              <strong>Top 250 Cryptocurrencies</strong>
+    
+            </div>
+    
+    
+            <div class="api-detail">
+    
+              <span>API Key</span>
+    
+              <strong>Not Required</strong>
+    
+            </div>
+    
+          </div>
+    
+        </div>
+    
+    
+        <!-- Actions -->
+        <div class="panel settings-card settings-actions">
+    
+          <h2>
+            <i class="fa-solid fa-sliders"></i>
+            Application Actions
+          </h2>
+    
+          <p class="muted">
+            Manage your CryptoTracker preferences.
+          </p>
+    
+    
+          <div class="settings-buttons">
+    
+            <button class="btn btn-primary" id="saveSettingsBtn">
+    
+              <i class="fa-solid fa-floppy-disk"></i>
+    
+              Save Settings
+    
+            </button>
+    
+    
+            <button class="btn btn-ghost" id="resetSettingsBtn">
+    
+              <i class="fa-solid fa-arrow-rotate-left"></i>
+    
+              Reset Defaults
+    
+            </button>
+    
+          </div>
+    
+        </div>
+    
+      </div>
+    
+    </section>
+
+    <!-- ABOUT PAGE -->
+    <section class="page" id="page-about">
+      <div class="panel">
+        <div class="panel-head"><h2>About CryptoTracker</h2></div>
+        <p class="muted" style="padding:0 4px 16px; line-height:1.7;">
+          CryptoTracker is a real-time cryptocurrency market intelligence dashboard.
+          It fetches live data for the top 250 cryptocurrencies from the CoinGecko
+          API, and surfaces market trends, top gainers, top losers, and full market
+          data through an interactive interface. Built as an MCA minor project,
+          with a Python/Flask backend and a vanilla JS + Chart.js frontend.
+        </p>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<!-- Toast container -->
+<div id="toastContainer" class="toast-container"></div>
+
+    <!-- Chart.js MUST load first -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+    <!-- Your JavaScript -->
+    <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+
+</body>
+</html>
