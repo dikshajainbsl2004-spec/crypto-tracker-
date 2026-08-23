@@ -8,7 +8,7 @@ is a separate, new layer that reuses the exact same CoinGecko API logic.
 
 ```
 crypto-market-app/
-├── old_crypto_tracker.py   <- YOUR ORIGINAL SCRIPT (unchanged, untouched)
+├── old_crypto_tracker.py   <- ORIGINAL SCRIPT (unchanged, untouched)
 ├── crypto_tracker.py       <- refactored terminal version (from earlier version of the project)
 ├── crypto_service.py       <- NEW: reusable functions (same API, same logic) for the web app
 ├── app.py                  <- NEW: Flask backend, exposes /api/... endpoints
@@ -22,7 +22,7 @@ crypto-market-app/
 
 ## How It Works (for your viva)
 
-1. **`old_crypto_tracker.py`** — your original terminal script. Not touched at all.
+1. **`old_crypto_tracker.py`** — original terminal script. Not touched at all.
 2. **`crypto_service.py`** — a small helper file that has the *same* API call,
    the *same* columns, and the *same* gainers/losers sorting logic as your
    original script — just wrapped in functions so a web server can call it.
