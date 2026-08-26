@@ -29,6 +29,8 @@ Open:
 import time
 from threading import Lock
 from datetime import datetime
+import pandas as pd
+import math
 
 from flask import Flask, render_template, jsonify, request, Response
 
@@ -147,6 +149,23 @@ def validate_currency(currency):
         return None
 
     return currency
+
+# ============================================================
+# HELPER: CONVERT PANDAS DATA TO VALID JSON
+# ============================================================
+
+def clean_data_for_json(df):
+
+    records = df.to_dict(orient="records")
+
+    for record in records:
+        for key, value in record.items():
+
+            if isinstance(value, float):
+                if math.isnan(value) or math.isinf(value):
+                    record[key] = None
+
+    return records
 
 
 # ============================================================
@@ -356,9 +375,7 @@ def api_crypto():
             "%d %b %Y, %I:%M %p"
         ),
 
-        "data": df.to_dict(
-            orient="records"
-        )
+       "data": clean_data_for_json(df)
 
     })
 
@@ -415,10 +432,7 @@ def api_gainers():
 
         "count": len(gainers),
 
-        "data": gainers.to_dict(
-            orient="records"
-        )
-
+        "data": clean_data_for_json(gainers)
     })
 
 
@@ -474,10 +488,7 @@ def api_losers():
 
         "count": len(losers),
 
-        "data": losers.to_dict(
-            orient="records"
-        )
-
+        "data": clean_data_for_json(losers)
     })
 
 
