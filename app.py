@@ -27,12 +27,18 @@ Open:
 """
 
 import time
+import os
+import sqlite3
+from contextlib import contextmanager
+import hashlib
+import hmac
+import secrets
+import requests
 from threading import Lock
 from datetime import datetime
-import pandas as pd
-import math
 
-from flask import Flask, render_template, jsonify, request, Response
+from flask import Flask, render_template, jsonify, request, Response, session
+from flask_login import LoginManager, UserMixin, login_user, logout_user, login_required
 
 from crypto_service import (
     fetch_market_data,
@@ -42,6 +48,107 @@ from crypto_service import (
 
 
 app = Flask(__name__)
+app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "dev-only-change-this-secret-key")
+app.config["DATABASE"] = os.environ.get("CRYPTOTRACKER_DB", os.path.join(os.path.dirname(__file__), "cryptotracker.db"))
+
+
+@contextmanager
+def db_conn():
+    conn = sqlite3.connect(app.config["DATABASE"])
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def init_db():
+    with db_conn() as db:
+        db.executescript("""
+        CREATE TABLE IF NOT EXISTS users (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE,
+          email TEXT NOT NULL UNIQUE, password_hash VARCHAR(256) NOT NULL,
+          is_admin INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS user_settings (
+          user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+          currency TEXT NOT NULL DEFAULT 'usd', page_size INTEGER NOT NULL DEFAULT 20,
+          auto_refresh INTEGER NOT NULL DEFAULT 0, refresh_interval INTEGER NOT NULL DEFAULT 60
+        );
+        CREATE TABLE IF NOT EXISTS watchlist (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          coin_id TEXT NOT NULL, coin_name TEXT NOT NULL, coin_symbol TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(user_id, coin_id)
+        );
+        CREATE TABLE IF NOT EXISTS holdings (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          coin_id TEXT NOT NULL, coin_name TEXT NOT NULL, coin_symbol TEXT NOT NULL,
+          quantity REAL NOT NULL, buy_price REAL NOT NULL, currency TEXT NOT NULL DEFAULT 'usd',
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS alerts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          coin_id TEXT NOT NULL, coin_name TEXT NOT NULL, target_price REAL NOT NULL,
+          direction TEXT NOT NULL CHECK(direction IN ('above','below')), currency TEXT NOT NULL DEFAULT 'usd',
+          is_triggered INTEGER NOT NULL DEFAULT 0, triggered_at TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS activity_log (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          action TEXT NOT NULL, details TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        """)
+
+
+def hash_password(password):
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("ascii"), 260000).hex()
+    return f"pbkdf2_sha256${salt}${digest}"
+
+
+def verify_password(password, stored):
+    try:
+        algorithm, salt, digest = stored.split("$", 2)
+        if algorithm != "pbkdf2_sha256": return False
+        candidate = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("ascii"), 260000).hex()
+        return hmac.compare_digest(candidate, digest)
+    except (ValueError, AttributeError):
+        return False
+
+
+class User(UserMixin):
+    def __init__(self, row):
+        self.id = str(row["id"])
+        self.username = row["username"]
+        self.email = row["email"]
+        self.is_admin = bool(row["is_admin"])
+
+
+login_manager = LoginManager(app)
+
+@login_manager.user_loader
+def load_user(user_id):
+    with db_conn() as db:
+        row = db.execute("SELECT id,username,email,is_admin FROM users WHERE id=?", (user_id,)).fetchone()
+    return User(row) if row else None
+
+@login_manager.unauthorized_handler
+def unauthorized():
+    return jsonify({"success": False, "error": "Please login to continue", "auth_required": True}), 401
+
+
+def log_activity(action, details=""):
+    uid = session.get("user_id")
+    if uid:
+        with db_conn() as db:
+            db.execute("INSERT INTO activity_log(user_id, action, details) VALUES(?,?,?)", (uid, action, details))
+
+
+init_db()
 
 
 # ============================================================
@@ -74,7 +181,47 @@ SUPPORTED_CURRENCIES = [
     "pln",
     "thb"
 ]
+# CoinGecko supported currencies cache
+CURRENCY_CACHE = {
+    "data": None,
+    "updated_at": 0
+}
 
+CURRENCY_CACHE_DURATION = 86400  # 24 hours
+
+
+def get_supported_currencies():
+    global SUPPORTED_CURRENCIES
+
+    if (
+        CURRENCY_CACHE["data"]
+        and time.time() - CURRENCY_CACHE["updated_at"]
+        < CURRENCY_CACHE_DURATION
+    ):
+        return CURRENCY_CACHE["data"]
+
+    try:
+        response = requests.get(
+            "https://api.coingecko.com/api/v3/simple/supported_vs_currencies",
+            timeout=10
+        )
+        response.raise_for_status()
+
+        currencies = response.json()
+
+        if isinstance(currencies, list) and currencies:
+            SUPPORTED_CURRENCIES = [
+                c.lower() for c in currencies
+                if isinstance(c, str)
+            ]
+
+            CURRENCY_CACHE["data"] = SUPPORTED_CURRENCIES
+            CURRENCY_CACHE["updated_at"] = time.time()
+
+    except requests.RequestException as e:
+        print(f"Currency list fetch failed: {e}")
+
+    return SUPPORTED_CURRENCIES
 
 # ============================================================
 # CACHE CONFIGURATION
@@ -141,6 +288,15 @@ def _throttle_before_api_call():
 # HELPER: VALIDATE CURRENCY
 # ============================================================
 
+def dataframe_records(df):
+    """Convert DataFrame rows to JSON-safe records (NaN/NaT/inf -> null)."""
+    if df is None or df.empty:
+        return []
+    safe_df = df.replace([float("inf"), float("-inf")], None)
+    safe_df = safe_df.astype(object).where(safe_df.notna(), None)
+    return safe_df.to_dict(orient="records")
+
+
 def validate_currency(currency):
 
     currency = currency.lower().strip()
@@ -149,23 +305,6 @@ def validate_currency(currency):
         return None
 
     return currency
-
-# ============================================================
-# HELPER: CONVERT PANDAS DATA TO VALID JSON
-# ============================================================
-
-def clean_data_for_json(df):
-
-    records = df.to_dict(orient="records")
-
-    for record in records:
-        for key, value in record.items():
-
-            if isinstance(value, float):
-                if math.isnan(value) or math.isinf(value):
-                    record[key] = None
-
-    return records
 
 
 # ============================================================
@@ -337,13 +476,21 @@ def index():
         "index.html",
         currencies=SUPPORTED_CURRENCIES
     )
+@app.route("/api/supported-currencies")
+def supported_currencies():
+    currencies = get_supported_currencies()
 
+    return jsonify({
+        "success": True,
+        "currencies": currencies
+    })
 
 # ============================================================
 # API: FULL CRYPTO MARKET DATA
 # ============================================================
 
 @app.route("/api/crypto")
+@login_required
 def api_crypto():
 
     currency = request.args.get(
@@ -362,6 +509,7 @@ def api_crypto():
             "error": error
         }), 400
 
+    check_user_alerts(currency, df)
 
     return jsonify({
 
@@ -375,7 +523,7 @@ def api_crypto():
             "%d %b %Y, %I:%M %p"
         ),
 
-       "data": clean_data_for_json(df)
+        "data": dataframe_records(df)
 
     })
 
@@ -385,6 +533,7 @@ def api_crypto():
 # ============================================================
 
 @app.route("/api/gainers")
+@login_required
 def api_gainers():
 
     currency = request.args.get(
@@ -432,7 +581,8 @@ def api_gainers():
 
         "count": len(gainers),
 
-        "data": clean_data_for_json(gainers)
+        "data": dataframe_records(gainers)
+
     })
 
 
@@ -441,6 +591,7 @@ def api_gainers():
 # ============================================================
 
 @app.route("/api/losers")
+@login_required
 def api_losers():
 
     currency = request.args.get(
@@ -488,7 +639,8 @@ def api_losers():
 
         "count": len(losers),
 
-        "data": clean_data_for_json(losers)
+        "data": dataframe_records(losers)
+
     })
 
 
@@ -497,6 +649,7 @@ def api_losers():
 # ============================================================
 
 @app.route("/api/export")
+@login_required
 def api_export():
 
     currency = request.args.get(
@@ -598,6 +751,7 @@ def api_export():
 # ============================================================
 
 @app.route("/api/refresh")
+@login_required
 def api_refresh():
 
     currency = request.args.get(
@@ -696,13 +850,229 @@ def api_status():
 
 
 # ============================================================
+# AUTHENTICATION AND PERSONAL FEATURES
+# ============================================================
+
+@app.get("/api/me")
+def api_me():
+    uid = session.get("user_id")
+    if not uid:
+        return jsonify({"success": True, "authenticated": False})
+    with db_conn() as db:
+        user = db.execute("SELECT id, username, email, is_admin FROM users WHERE id=?", (uid,)).fetchone()
+    if not user:
+        session.clear()
+        return jsonify({"success": True, "authenticated": False})
+    return jsonify({"success": True, "authenticated": True, "user": dict(user)})
+
+
+@app.post("/api/register")
+def api_register():
+    data = request.get_json(silent=True) or {}
+    username, email, password = (str(data.get(k, "")).strip() for k in ("username", "email", "password"))
+    if len(username) < 3 or len(password) < 8 or "@" not in email:
+        return jsonify({"success": False, "error": "Enter a username (3+ chars), valid email and password (8+ chars)."}), 400
+    try:
+        with db_conn() as db:
+            cur = db.execute("INSERT INTO users(username,email,password_hash) VALUES(?,?,?)", (username, email.lower(), hash_password(password)))
+            uid = cur.lastrowid
+            db.execute("INSERT INTO user_settings(user_id) VALUES(?)", (uid,))
+            db.execute("INSERT INTO activity_log(user_id,action,details) VALUES(?,?,?)", (uid, "Registered", "Account created"))
+        session.clear(); session["user_id"] = uid
+        login_user(User({"id":uid,"username":username,"email":email.lower(),"is_admin":0}))
+        return jsonify({"success": True, "message": "Account created"})
+    except sqlite3.IntegrityError:
+        return jsonify({"success": False, "error": "Username or email already exists."}), 409
+
+
+@app.post("/api/login")
+def api_login():
+    data = request.get_json(silent=True) or {}
+    identity, password = str(data.get("identity", "")).strip(), str(data.get("password", ""))
+    with db_conn() as db:
+        user = db.execute("SELECT * FROM users WHERE username=? OR email=?", (identity, identity.lower())).fetchone()
+    if not user or not verify_password(password, user["password_hash"]):
+        return jsonify({"success": False, "error": "Invalid username/email or password."}), 401
+    session.clear(); session["user_id"] = user["id"]
+    login_user(User(user))
+    log_activity("Login", "Signed in")
+    return jsonify({"success": True, "message": "Welcome back"})
+
+
+@app.post("/api/logout")
+def api_logout():
+    # Clear both the app's user_id and Flask-Login's session state.
+    # This endpoint is intentionally idempotent so logout also works
+    # if one of the two session markers has already expired.
+    uid = session.get("user_id")
+    if uid:
+        try:
+            log_activity("Logout", "Signed out")
+        except Exception:
+            app.logger.exception("Could not record logout activity")
+
+    try:
+        logout_user()
+    finally:
+        session.clear()
+
+    response = jsonify({"success": True, "message": "Logged out successfully"})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.get("/api/public-summary")
+def api_public_summary():
+    currency = validate_currency(request.args.get("currency", "usd")) or "usd"
+    df, error = get_cached_market_data(currency)
+    if error:
+        return jsonify({"success": False, "error": error}), 503
+    check_user_alerts(currency, df)
+    cols = [c for c in ("id", "symbol", "name", "current_price", "price_change_percentage_24h", "market_cap") if c in df.columns]
+    return jsonify({"success": True, "currency": currency, "count": len(df), "data": dataframe_records(df[cols].head(10))})
+
+
+@app.route("/api/settings", methods=["GET", "POST"])
+@login_required
+def api_settings():
+    uid = session["user_id"]
+    with db_conn() as db:
+        if request.method == "POST":
+            data = request.get_json(silent=True) or {}
+            currency = validate_currency(str(data.get("currency", "usd")))
+            if not currency: return jsonify({"success": False, "error": "Unsupported currency"}), 400
+            try: page_size = max(5, min(100, int(data.get("pageSize", 20))))
+            except (TypeError, ValueError): page_size = 20
+            try: interval = max(30, min(3600, int(data.get("refreshInterval", 60))))
+            except (TypeError, ValueError): interval = 60
+            auto = 1 if data.get("autoRefresh") else 0
+            db.execute("UPDATE user_settings SET currency=?,page_size=?,auto_refresh=?,refresh_interval=? WHERE user_id=?", (currency,page_size,auto,interval,uid))
+        row = db.execute("SELECT currency,page_size,auto_refresh,refresh_interval FROM user_settings WHERE user_id=?", (uid,)).fetchone()
+    if not row: return jsonify({"success": False, "error": "Settings not found"}), 404
+    return jsonify({"success": True, "settings": {"currency":row["currency"], "pageSize":row["page_size"], "autoRefresh":bool(row["auto_refresh"]), "refreshInterval":row["refresh_interval"]}})
+
+
+@app.route("/api/watchlist", methods=["GET", "POST", "DELETE"])
+@login_required
+def api_watchlist():
+    uid = session["user_id"]
+    with db_conn() as db:
+        if request.method == "POST":
+            d = request.get_json(silent=True) or {}
+            if not d.get("coin_id"): return jsonify({"success":False,"error":"coin_id is required"}),400
+            db.execute("INSERT OR IGNORE INTO watchlist(user_id,coin_id,coin_name,coin_symbol) VALUES(?,?,?,?)", (uid,str(d["coin_id"]),str(d.get("name",d["coin_id"])),str(d.get("symbol",""))))
+            db.execute("INSERT INTO activity_log(user_id,action,details) VALUES(?,?,?)", (uid, "Watchlist add", str(d.get("name",d["coin_id"]))))
+        elif request.method == "DELETE":
+            coin_id = request.args.get("coin_id", "")
+            db.execute("DELETE FROM watchlist WHERE user_id=? AND coin_id=?", (uid,coin_id))
+            db.execute("INSERT INTO activity_log(user_id,action,details) VALUES(?,?,?)", (uid, "Watchlist remove", coin_id))
+        rows = db.execute("SELECT id,coin_id,coin_name,coin_symbol,created_at FROM watchlist WHERE user_id=? ORDER BY created_at DESC", (uid,)).fetchall()
+    return jsonify({"success":True,"data":[dict(r) for r in rows]})
+
+
+@app.route("/api/portfolio", methods=["GET", "POST", "DELETE"])
+@login_required
+def api_portfolio():
+    uid = session["user_id"]
+    with db_conn() as db:
+        if request.method == "POST":
+            d=request.get_json(silent=True) or {}
+            try:
+                qty=float(d.get("quantity")); price=float(d.get("buy_price"))
+                if qty<=0 or price<0: raise ValueError()
+            except (TypeError,ValueError): return jsonify({"success":False,"error":"Quantity must be positive and buy price cannot be negative."}),400
+            currency=validate_currency(str(d.get("currency","usd")))
+            if not currency: return jsonify({"success":False,"error":"Unsupported currency"}),400
+            db.execute("INSERT INTO holdings(user_id,coin_id,coin_name,coin_symbol,quantity,buy_price,currency) VALUES(?,?,?,?,?,?,?)",(uid,str(d.get("coin_id","")),str(d.get("name","")),str(d.get("symbol","")),qty,price,currency))
+            db.execute("INSERT INTO activity_log(user_id,action,details) VALUES(?,?,?)", (uid, "Portfolio add", str(d.get("name",""))))
+        elif request.method == "DELETE":
+            db.execute("DELETE FROM holdings WHERE user_id=? AND id=?",(uid,request.args.get("id",-1)))
+        rows=db.execute("SELECT * FROM holdings WHERE user_id=? ORDER BY created_at DESC",(uid,)).fetchall()
+    items=[]
+    price_cache={}
+    for r in rows:
+        item=dict(r)
+        item["cost_basis"]=item["quantity"]*item["buy_price"]
+        cur=item["currency"]
+        if cur not in price_cache:
+            market_df, market_error = get_cached_market_data(cur)
+            price_cache[cur] = {} if market_error or market_df is None else {str(x["id"]):float(x["current_price"]) for _,x in market_df.iterrows() if x.get("current_price") is not None}
+        current=price_cache[cur].get(item["coin_id"])
+        item["current_price"]=current
+        item["current_value"]=(current*item["quantity"]) if current is not None else None
+        item["pnl"]=(item["current_value"]-item["cost_basis"]) if item["current_value"] is not None else None
+        item["pnl_pct"]=(item["pnl"]/item["cost_basis"]*100) if item["pnl"] is not None and item["cost_basis"] else 0
+        items.append(item)
+    return jsonify({"success":True,"data":items})
+
+
+@app.route("/api/alerts", methods=["GET", "POST", "DELETE"])
+@login_required
+def api_alerts():
+    uid=session["user_id"]
+    with db_conn() as db:
+        if request.method=="POST":
+            d=request.get_json(silent=True) or {}
+            try: target=float(d.get("target_price")); direction=d.get("direction","above")
+            except (TypeError,ValueError): return jsonify({"success":False,"error":"Enter a valid target price"}),400
+            currency=validate_currency(str(d.get("currency","usd")))
+            if target<=0 or direction not in ("above","below") or not currency: return jsonify({"success":False,"error":"Invalid alert details"}),400
+            db.execute("INSERT INTO alerts(user_id,coin_id,coin_name,target_price,direction,currency) VALUES(?,?,?,?,?,?)",(uid,str(d.get("coin_id","")),str(d.get("name","")),target,direction,currency))
+            db.execute("INSERT INTO activity_log(user_id,action,details) VALUES(?,?,?)", (uid, "Alert created", str(d.get("name",""))))
+        elif request.method=="DELETE": db.execute("DELETE FROM alerts WHERE user_id=? AND id=?",(uid,request.args.get("id",-1)))
+        rows=db.execute("SELECT * FROM alerts WHERE user_id=? ORDER BY created_at DESC",(uid,)).fetchall()
+    return jsonify({"success":True,"data":[dict(r) for r in rows]})
+
+
+def check_user_alerts(currency, df):
+    if df is None or df.empty: return
+    prices={str(r["id"]):float(r["current_price"]) for _,r in df.iterrows() if r.get("current_price") is not None}
+    with db_conn() as db:
+        pending=db.execute("SELECT * FROM alerts WHERE is_triggered=0 AND currency=?",(currency,)).fetchall()
+        for a in pending:
+            price=prices.get(a["coin_id"])
+            if price is not None and ((a["direction"]=="above" and price>=a["target_price"]) or (a["direction"]=="below" and price<=a["target_price"])):
+                db.execute("UPDATE alerts SET is_triggered=1,triggered_at=CURRENT_TIMESTAMP WHERE id=?",(a["id"],))
+
+
+@app.post("/api/activity")
+@login_required
+def api_activity():
+    data=request.get_json(silent=True) or {}
+    action=str(data.get("action",""))[:80]
+    details=str(data.get("details",""))[:300]
+    if action not in ("Page visit", "Search"):
+        return jsonify({"success":False,"error":"Unsupported activity"}),400
+    log_activity(action,details)
+    return jsonify({"success":True})
+
+
+@app.get("/api/history")
+@login_required
+def api_history():
+    with db_conn() as db:
+        rows=db.execute("SELECT action,details,created_at FROM activity_log WHERE user_id=? ORDER BY id DESC LIMIT 100",(session["user_id"],)).fetchall()
+    return jsonify({"success":True,"data":[dict(r) for r in rows]})
+
+
+@app.get("/api/admin/users")
+@login_required
+def api_admin_users():
+    with db_conn() as db:
+        me=db.execute("SELECT is_admin FROM users WHERE id=?",(session["user_id"],)).fetchone()
+        if not me or not me["is_admin"]: return jsonify({"success":False,"error":"Admin access required"}),403
+        rows=db.execute("SELECT id,username,email,is_admin,created_at FROM users ORDER BY id DESC").fetchall()
+    return jsonify({"success":True,"data":[dict(r) for r in rows]})
+
+
+# ============================================================
 # RUN APPLICATION
 # ============================================================
 
 if __name__ == "__main__":
 
     app.run(
-        debug=True,
+        debug=os.environ.get("FLASK_DEBUG", "0") == "1",
         host="0.0.0.0",
         port=5000
     )
