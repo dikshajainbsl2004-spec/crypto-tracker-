@@ -38,6 +38,11 @@
       <a href="#" class="nav-link" data-page="losers"><i class="fa-solid fa-arrow-trend-down"></i> Top Losers</a>
       <a href="#" class="nav-link" data-page="market"><i class="fa-solid fa-table-list"></i> Market</a>
       <a href="#" class="nav-link" data-page="analytics"><i class="fa-solid fa-chart-line"></i> Analytics</a>
+      <a href="#" class="nav-link" data-page="watchlist"><i class="fa-solid fa-star"></i> My Watchlist</a>
+      <a href="#" class="nav-link" data-page="portfolio"><i class="fa-solid fa-wallet"></i> Portfolio</a>
+      <a href="#" class="nav-link" data-page="alerts"><i class="fa-solid fa-bell"></i> Price Alerts</a>
+      <a href="#" class="nav-link" data-page="history"><i class="fa-solid fa-clock-rotate-left"></i> My History</a>
+      <a href="#" class="nav-link" data-page="admin" id="adminNav" hidden><i class="fa-solid fa-user-shield"></i> Admin Panel</a>
     </nav>
 
     <div class="nav-footer">
@@ -59,6 +64,7 @@
       </div>
 
       <div class="topbar-controls">
+        <button id="logoutBtn" class="btn btn-ghost" hidden><i class="fa-solid fa-right-from-bracket"></i> Logout</button>
         <div class="search-box">
           <i class="fa-solid fa-magnifying-glass"></i>
           <input type="text" id="searchInput" placeholder="Search coin or symbol...">
@@ -252,6 +258,7 @@
                 <th data-sort="price_change_percentage_24h">24h Change</th>
                 <th data-sort="ath">ATH</th>
                 <th data-sort="atl">ATL</th>
+                <th>Watch</th>
               </tr>
             </thead>
             <tbody></tbody>
@@ -543,8 +550,19 @@
       </div>
     </section>
 
+    <section class="page" id="page-watchlist"><div class="panel"><div class="panel-head"><h2>My Watchlist</h2></div><div id="watchlistContent" class="feature-content">Login to manage your saved coins.</div></div></section>
+    <section class="page" id="page-portfolio"><div class="panel"><div class="panel-head"><h2>Portfolio</h2></div><form id="holdingForm" class="feature-form"><input id="holdingCoin" placeholder="Coin ID (e.g. bitcoin)" required><input id="holdingName" placeholder="Coin name" required><input id="holdingSymbol" placeholder="Symbol" required><input id="holdingQty" type="number" step="any" min="0.00000001" placeholder="Quantity" required><input id="holdingPrice" type="number" step="any" min="0" placeholder="Buy price" required><select id="holdingCurrency" class="currency-select">
+    <option value="usd">USD</option>
+</select><button class="primary-btn" type="submit">Add Holding</button></form><canvas id="portfolioChart" height="110"></canvas><div id="portfolioContent" class="feature-content"></div></div></section>
+    <section class="page" id="page-alerts"><div class="panel"><div class="panel-head"><h2>Price Alerts</h2></div><form id="alertForm" class="feature-form"><input id="alertCoin" placeholder="Coin ID (e.g. bitcoin)" required><input id="alertName" placeholder="Coin name" required><input id="alertPrice" type="number" step="any" min="0.00000001" placeholder="Target price" required><select id="alertDirection"><option value="above">Price goes above</option><option value="below">Price goes below</option></select><select id="alertCurrency" class="currency-select">
+    <option value="usd">USD</option>
+</select><button class="primary-btn" type="submit">Create Alert</button></form><div id="alertsContent" class="feature-content"></div></div></section>
+    <section class="page" id="page-history"><div class="panel"><div class="panel-head"><h2>My Activity History</h2></div><div id="historyContent" class="feature-content"></div></div></section>
+    <section class="page" id="page-admin"><div class="panel"><div class="panel-head"><h2>Admin Panel — Registered Users</h2></div><div id="adminContent" class="feature-content"></div></div></section>
   </main>
 </div>
+
+<div id="authPanel" class="auth-panel"><div class="auth-card"><div class="brand-name">CryptoTracker</div><p class="muted">Sign in to unlock your personal crypto workspace.</p><div class="auth-tabs"><button id="loginTab" class="primary-btn">Login</button><button id="registerTab" class="secondary-btn">Register</button></div><form id="authForm"><div id="usernameWrap" hidden><input id="authUsername" placeholder="Username" minlength="3"></div><input id="authIdentity" placeholder="Username or email" required><input id="authEmail" type="email" placeholder="Email" hidden><input id="authPassword" type="password" placeholder="Password (8+ characters)" required><button class="primary-btn" id="authSubmit" type="submit">Login</button></form><p id="authMessage" class="muted"></p><button id="guestBtn" class="secondary-btn">Continue as guest (public dashboard)</button></div></div>
 
 <!-- Toast container -->
 <div id="toastContainer" class="toast-container"></div>
