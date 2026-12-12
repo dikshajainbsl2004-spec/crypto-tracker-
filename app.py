@@ -48,8 +48,20 @@ from crypto_service import (
 
 
 app = Flask(__name__)
-app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "dev-only-change-this-secret-key")
-app.config["DATABASE"] = os.environ.get("CRYPTOTRACKER_DB", os.path.join(os.path.dirname(__file__), "cryptotracker.db"))
+secret_key = os.environ.get("SECRET_KEY")
+if not secret_key:
+    # Allow local development, but never silently use a predictable production key.
+    if os.environ.get("RENDER") or os.environ.get("FLASK_ENV") == "production":
+        raise RuntimeError("SECRET_KEY environment variable is required in production")
+    secret_key = "local-development-only-change-this-key"
+app.config["SECRET_KEY"] = secret_key
+
+DATABASE_PATH = os.environ.get(
+    "CRYPTOTRACKER_DB",
+    os.path.join(os.path.dirname(__file__), "cryptotracker.db")
+)
+os.makedirs(os.path.dirname(os.path.abspath(DATABASE_PATH)), exist_ok=True)
+app.config["DATABASE"] = DATABASE_PATH
 
 
 @contextmanager
@@ -298,12 +310,13 @@ def dataframe_records(df):
 
 
 def validate_currency(currency):
+    currency = str(currency or "").lower().strip()
 
-    currency = currency.lower().strip()
-
-    if currency not in SUPPORTED_CURRENCIES:
+    # Refresh the supported list when needed; use the bundled list if
+    # CoinGecko is temporarily unavailable.
+    currencies = get_supported_currencies()
+    if currency not in currencies:
         return None
-
     return currency
 
 
@@ -375,9 +388,11 @@ def get_cached_market_data(currency, force_refresh=False):
         # Re-check the cache - another thread may have already
         # fetched and saved it while we were waiting for the lock.
         with cache_lock:
-            if currency in CACHE and not force_refresh:
+            if currency in CACHE:
                 cached_item = CACHE[currency]
                 cache_age = time.time() - cached_item["timestamp"]
+                # Even forced refreshes reuse data another concurrent request
+                # has just fetched while this request waited for the lock.
                 if cache_age < CACHE_DURATION:
                     print(
                         f"[CACHE HIT] Using cached "
@@ -771,36 +786,23 @@ def api_refresh():
         }), 400
 
 
-    # Important:
-    # We do NOT immediately force another CoinGecko request.
-    #
-    # This endpoint clears the application's cache for the
-    # selected currency. The next request will fetch fresh data.
-    #
-    # To prevent 429 errors, frontend refreshes should not happen
-    # repeatedly within a short time.
+    # Keep stale data until a fresh response succeeds. If CoinGecko
+    # rate-limits the request, get_cached_market_data returns the old cache.
+    df, error = get_cached_market_data(currency, force_refresh=True)
 
-    with cache_lock:
-
-        if currency in CACHE:
-
-            del CACHE[currency]
-
-
-    print(
-        f"[CACHE CLEARED] "
-        f"{currency.upper()}"
-    )
-
+    if error:
+        return jsonify({
+            "success": False,
+            "error": error,
+            "cached_data_available": currency in CACHE
+        }), 503
 
     return jsonify({
-
         "success": True,
-
-        "message":
-            f"Cache cleared for {currency.upper()}. "
-            f"Fresh data will be loaded."
-
+        "message": f"{currency.upper()} market data refreshed.",
+        "currency": currency,
+        "count": len(df),
+        "data": dataframe_records(df)
     })
 
 
