@@ -1,2 +1,28 @@
-# Created by venv; see https://docs.python.org/3/library/venv.html
-*
+# Python virtual environments
+venv/
+.venv/
+env/
+
+# Python cache and compiled files
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Local databases (use Render Persistent Disk in production)
+*.db
+*.sqlite
+*.sqlite3
+
+# IDE / OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
