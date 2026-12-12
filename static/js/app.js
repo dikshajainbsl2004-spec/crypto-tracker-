@@ -43,11 +43,7 @@ const els = {
 };
 
 /* ---------------- Navigation ---------------- */
-const pageTitles = {
-  dashboard: 'Dashboard', trending: 'Trending Coins', gainers: 'Top Gainers',
-  losers: 'Top Losers', market: 'Market', analytics: 'Analytics',
-  settings: 'Settings', about: 'About',
-};
+const pageTitles = { dashboard:'Dashboard', trending:'Trending Coins', gainers:'Top Gainers', losers:'Top Losers', market:'Market', analytics:'Analytics', settings:'Settings', about:'About', watchlist:'My Watchlist', portfolio:'Portfolio', alerts:'Price Alerts', history:'My History', admin:'Admin Panel' };
 
 document.querySelectorAll('.nav-link').forEach(link => {
   link.addEventListener('click', (e) => {
@@ -83,7 +79,49 @@ function toast(message, type = 'info') {
   els.toastContainer.appendChild(el);
   setTimeout(() => el.remove(), 4000);
 }
+// Load all currencies supported by CoinGecko
+async function loadSupportedCurrencies() {
+    const selectIds = [
+        'currencySelect',
+        'settingsCurrencySelect',
+        'holdingCurrency',
+        'alertCurrency'
+    ];
 
+    try {
+        const response = await fetch('/api/supported-currencies');
+        const result = await response.json();
+
+        if (!result.success || !Array.isArray(result.currencies)) {
+            throw new Error('Unable to load currencies');
+        }
+
+        selectIds.forEach(id => {
+            const select = document.getElementById(id);
+            if (!select) return;
+
+            const previousValue = select.value || 'usd';
+
+            select.innerHTML = '';
+
+            result.currencies.forEach(currency => {
+                const option = document.createElement('option');
+
+                option.value = currency;
+                option.textContent = currency.toUpperCase();
+
+                select.appendChild(option);
+            });
+
+            select.value = result.currencies.includes(previousValue)
+                ? previousValue
+                : 'usd';
+        });
+
+    } catch (error) {
+        console.error('Currency loading error:', error);
+    }
+}
 /* ---------------- Formatting helpers ---------------- */
 function fmtPrice(val, currency) {
   if (val === null || val === undefined) return '—';
@@ -112,7 +150,7 @@ function fmtPrice(val, currency) {
       hkd: 'HK$',
       pln: 'zł',
       thb: '฿'
-  }[currency] || '';
+  }[currency] || `${currency.toUpperCase()} `;
   if (val < 1) return `${symbol}${val.toFixed(6)}`;
   return `${symbol}${val.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
 }
@@ -451,6 +489,7 @@ function renderMarketTable() {
         </td>
         <td class="mono">${fmtPrice(c.ath, state.currency)}</td>
         <td class="mono">${fmtPrice(c.atl, state.currency)}</td>
+        <td><button class="watch-star" title="Add to watchlist" onclick="addWatch('${String(c.id).replace(/'/g, "\\'")}','${String(c.name).replace(/'/g, "\\'")}','${String(c.symbol).replace(/'/g, "\\'")}')">★</button></td>
       </tr>
     `).join('');
   }
@@ -498,12 +537,15 @@ els.currencySelect.addEventListener('change', (e) => {
     els.settingsCurrencySelect.value = state.currency;
   }
 
-  // Persist just the currency choice (without resetting other saved settings)
   const settings = getSavedSettings();
   settings.currency = state.currency;
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-
-  loadAllData(state.currency);
+  serverSettings = { ...settings };
+  if (authenticated) {
+    fetch('/api/settings', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(settings)}).catch(()=>{});
+    loadAllData(state.currency);
+  } else {
+    loadPublicDashboard();
+  }
 });
 
 els.refreshBtn.addEventListener('click', () => { loadAllData(state.currency)});
@@ -544,14 +586,12 @@ const DEFAULT_SETTINGS = {
 
 let autoRefreshTimer = null;
 
-function getSavedSettings() {
-  try {
-    const raw = localStorage.getItem(SETTINGS_KEY);
-    if (!raw) return { ...DEFAULT_SETTINGS };
-    return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
-  } catch (e) {
-    return { ...DEFAULT_SETTINGS };
-  }
+let serverSettings = { ...DEFAULT_SETTINGS };
+function getSavedSettings() { return { ...serverSettings }; }
+async function fetchSavedSettings() {
+  try { const r = await fetch('/api/settings'); const j = await r.json(); if (j.success) serverSettings = { ...DEFAULT_SETTINGS, ...j.settings }; }
+  catch (e) { serverSettings = { ...DEFAULT_SETTINGS }; }
+  return serverSettings;
 }
 
 function applySettingsToUI(settings) {
@@ -600,8 +640,9 @@ function saveSettings() {
     refreshInterval: els.refreshIntervalSelect ? Number(els.refreshIntervalSelect.value) : DEFAULT_SETTINGS.refreshInterval,
   };
 
-  // Save in browser so settings persist across visits
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  fetch('/api/settings', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(settings) })
+    .then(r=>r.json()).then(j=>{ if(!j.success) throw new Error(j.error); serverSettings={...settings}; toast('Settings saved to your account','success'); })
+    .catch(e=>toast(e.message,'error'));
 
   applySettingsToUI(settings);
   applySettingsToState(settings);
@@ -618,8 +659,8 @@ function saveSettings() {
 
 
 function resetSettings() {
-  // Remove saved settings
-  localStorage.removeItem(SETTINGS_KEY);
+  fetch('/api/settings', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(DEFAULT_SETTINGS)}).catch(()=>{});
+  serverSettings = { ...DEFAULT_SETTINGS };
 
   const settings = { ...DEFAULT_SETTINGS };
 
@@ -684,6 +725,61 @@ if (els.resetSettingsBtn) {
   });
 }
 
-/* ---------------- Init ---------------- */
-loadSavedSettings();
-loadAllData(state.currency);
+/* ---------------- Authentication and personal tools ---------------- */
+let authMode = 'login';
+let authenticated = false;
+const authPanel = document.getElementById('authPanel');
+function setAuthMode(mode){ authMode=mode; document.getElementById('usernameWrap').hidden=mode!=='register'; document.getElementById('authUsername').required=mode==='register'; document.getElementById('authEmail').hidden=mode!=='register'; document.getElementById('authEmail').required=mode==='register'; document.getElementById('authIdentity').hidden=mode==='register'; document.getElementById('authIdentity').required=mode==='login'; document.getElementById('authSubmit').textContent=mode==='register'?'Create account':'Login'; document.getElementById('authMessage').textContent=''; }
+document.getElementById('loginTab').onclick=()=>setAuthMode('login');
+document.getElementById('registerTab').onclick=()=>setAuthMode('register');
+document.getElementById('authForm').addEventListener('submit',async e=>{e.preventDefault(); const payload=authMode==='login'?{identity:document.getElementById('authIdentity').value,password:document.getElementById('authPassword').value}:{username:document.getElementById('authUsername').value,email:document.getElementById('authEmail').value,password:document.getElementById('authPassword').value}; try{const r=await fetch('/api/'+authMode,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const j=await r.json();if(!j.success)throw new Error(j.error);await enterAccount();}catch(err){document.getElementById('authMessage').textContent=err.message;}});
+document.getElementById('guestBtn').onclick=()=>{authPanel.classList.remove('show'); authenticated=false; loadPublicDashboard();};
+async function enterAccount(){authenticated=true;authPanel.classList.remove('show');document.getElementById('logoutBtn').hidden=false;const me=await fetch('/api/me').then(r=>r.json()).catch(()=>({}));document.getElementById('adminNav').hidden=!(me.user&&me.user.is_admin);await fetchSavedSettings();loadSavedSettings();loadAllData(state.currency);}
+async function loadPublicDashboard(){try{const r=await fetch('/api/public-summary?currency='+state.currency);const j=await r.json();if(!j.success)throw new Error(j.error);state.marketData=j.data.map((d,i)=>({...d,rank:i+1}));state.gainers=[];state.losers=[];state.filteredMarket=[...state.marketData];renderSummaryCards();renderTrending();renderMarketTable();document.getElementById('lastUpdated').textContent='Public preview · '+j.count+' market assets available after login';}catch(e){toast(e.message,'error');}}
+async function apiFeature(url,method='GET',body=null){const opts={method,headers:{'Content-Type':'application/json'}};if(body)opts.body=JSON.stringify(body);const r=await fetch(url,opts);const j=await r.json();if(!j.success)throw new Error(j.error||'Request failed');return j;}
+async function renderWatchlist(){const box=document.getElementById('watchlistContent');try{const j=await apiFeature('/api/watchlist');box.innerHTML=j.data.length?j.data.map(x=>`<div class="feature-row"><span><b>${x.coin_name}</b> (${x.coin_symbol.toUpperCase()})</span><button onclick="removeWatch('${x.coin_id}')">Remove</button></div>`).join(''):'Your watchlist is empty. Use the star button from market rows to add coins.';}catch(e){box.textContent=e.message;}}
+window.addWatch=async(id,name,symbol)=>{if(!authenticated){authPanel.classList.add('show');return;}try{await apiFeature('/api/watchlist','POST',{coin_id:id,name,symbol});toast(name+' added to watchlist','success');}catch(e){toast(e.message,'error');}};
+window.removeWatch=async id=>{try{await apiFeature('/api/watchlist?coin_id='+encodeURIComponent(id),'DELETE');renderWatchlist();}catch(e){toast(e.message,'error');}};
+async function renderPortfolio(){const box=document.getElementById('portfolioContent');try{const j=await apiFeature('/api/portfolio');box.innerHTML=j.data.length?j.data.map(x=>`<div class="feature-row"><span><b>${x.coin_name}</b> · ${x.quantity} ${x.coin_symbol.toUpperCase()} · Value ${Number(x.current_value||0).toFixed(2)} ${x.currency.toUpperCase()} · P/L <b class="${x.pnl>=0?'up':'down'}">${Number(x.pnl||0).toFixed(2)} (${Number(x.pnl_pct||0).toFixed(2)}%)</b></span><button onclick="removeHolding(${x.id})">Remove</button></div>`).join(''):'No holdings added yet.';const canvas=document.getElementById('portfolioChart');if(canvas&&window.Chart){if(window.portfolioPie)window.portfolioPie.destroy();if(j.data.length)window.portfolioPie=new Chart(canvas,{type:'doughnut',data:{labels:j.data.map(x=>x.coin_name),datasets:[{data:j.data.map(x=>Math.max(0,Number(x.current_value||0)))}]},options:{responsive:true,plugins:{legend:{labels:{color:'#cbd5e1'}}}}});}}catch(e){box.textContent=e.message;}}
+window.removeHolding=async id=>{await apiFeature('/api/portfolio?id='+id,'DELETE');renderPortfolio();};
+async function renderAlerts(){const box=document.getElementById('alertsContent');try{const j=await apiFeature('/api/alerts');box.innerHTML=j.data.length?j.data.map(x=>`<div class="feature-row"><span><b>${x.coin_name}</b> ${x.direction} ${x.target_price} ${x.currency.toUpperCase()} · ${x.is_triggered?'Triggered '+(x.triggered_at||''): 'Pending'}</span><button onclick="removeAlert(${x.id})">Remove</button></div>`).join(''):'No alerts created yet.';}catch(e){box.textContent=e.message;}}
+window.removeAlert=async id=>{await apiFeature('/api/alerts?id='+id,'DELETE');renderAlerts();};
+async function renderHistory(){const box=document.getElementById('historyContent');try{const j=await apiFeature('/api/history');box.innerHTML=j.data.map(x=>`<div class="feature-row"><span>${x.action} — ${x.details||''}</span><small>${x.created_at}</small></div>`).join('')||'No activity yet.';}catch(e){box.textContent=e.message;}}
+async function renderAdmin(){const box=document.getElementById('adminContent');try{const j=await apiFeature('/api/admin/users');box.innerHTML=j.data.map(x=>`<div class="feature-row"><span><b>${x.username}</b> · ${x.email}</span><small>${x.is_admin?'Admin':'User'} · ${x.created_at}</small></div>`).join('')||'No users found.';}catch(e){box.textContent=e.message;}}
+document.getElementById('holdingForm').addEventListener('submit',async e=>{e.preventDefault();try{await apiFeature('/api/portfolio','POST',{coin_id:document.getElementById('holdingCoin').value,name:document.getElementById('holdingName').value,symbol:document.getElementById('holdingSymbol').value,quantity:document.getElementById('holdingQty').value,buy_price:document.getElementById('holdingPrice').value,currency:document.getElementById('holdingCurrency').value});e.target.reset();renderPortfolio();}catch(err){toast(err.message,'error');}});
+document.getElementById('alertForm').addEventListener('submit',async e=>{e.preventDefault();try{await apiFeature('/api/alerts','POST',{coin_id:document.getElementById('alertCoin').value,name:document.getElementById('alertName').value,target_price:document.getElementById('alertPrice').value,direction:document.getElementById('alertDirection').value,currency:document.getElementById('alertCurrency').value});e.target.reset();renderAlerts();}catch(err){toast(err.message,'error');}});
+const oldNavigateToPage=navigateToPage;
+navigateToPage=function(target){if(['trending','gainers','losers','market','analytics','settings','watchlist','portfolio','alerts','history','admin'].includes(target)&&!authenticated){authPanel.classList.add('show');setAuthMode('login');return;}oldNavigateToPage(target);if(authenticated)apiFeature('/api/activity','POST',{action:'Page visit',details:target}).catch(()=>{});if(target==='watchlist')renderWatchlist();if(target==='portfolio')renderPortfolio();if(target==='alerts')renderAlerts();if(target==='history')renderHistory();if(target==='admin')renderAdmin();if(target==='settings')fetchSavedSettings().then(applySettingsToUI);};
+document.getElementById('searchInput').addEventListener('change',()=>{if(authenticated&&state.searchTerm)apiFeature('/api/activity','POST',{action:'Search',details:state.searchTerm}).catch(()=>{});});
+document.getElementById('logoutBtn').addEventListener('click', async (e) => {
+  e.preventDefault();
+  const button = document.getElementById('logoutBtn');
+  button.disabled = true;
+  try {
+    const response = await fetch('/api/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Accept': 'application/json' },
+      cache: 'no-store'
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || result.success !== true) {
+      throw new Error(result.error || `Logout failed (HTTP ${response.status})`);
+    }
+
+    authenticated = false;
+    button.hidden = true;
+    document.getElementById('adminNav').hidden = true;
+    authPanel.classList.remove('show');
+    navigateToPage('dashboard');
+    loadPublicDashboard();
+    toast('Logged out successfully', 'success');
+  } catch (error) {
+    toast(error.message || 'Unable to logout. Please try again.', 'error');
+  } finally {
+    button.disabled = false;
+  }
+});
+(async()=>{
+  await loadSupportedCurrencies();
+  try{const r=await fetch('/api/me');const j=await r.json();if(j.authenticated){await enterAccount();}else{loadPublicDashboard();authPanel.classList.add('show');}}catch(e){loadPublicDashboard();}})();
