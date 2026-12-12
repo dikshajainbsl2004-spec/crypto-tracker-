@@ -1,4 +1,6 @@
-flask
+
+Flask
+Flask-Login
 requests
 pandas
 matplotlib
