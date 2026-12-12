@@ -501,3 +501,6 @@ a { text-decoration: none; color: inherit; }
   }
 
 }
+/* Authentication and personal feature pages */
+.auth-panel{position:fixed;inset:0;z-index:1000;background:rgba(4,7,15,.88);display:none;align-items:center;justify-content:center;padding:20px;backdrop-filter:blur(10px)}
+.auth-panel.show{display:flex}.auth-card{width:min(430px,100%);background:#131828;border:1px solid var(--border-glass-strong);border-radius:18px;padding:28px;box-shadow:0 25px 80px #0009}.auth-card input,.feature-form input,.feature-form select{width:100%;padding:12px;margin:7px 0;background:#0b1020;color:white;border:1px solid var(--border-glass-strong);border-radius:8px}.auth-tabs{display:flex;gap:10px;margin:18px 0}.primary-btn,.secondary-btn{padding:11px 16px;border:0;border-radius:8px;cursor:pointer;color:white;background:var(--accent-grad);font-weight:600}.secondary-btn{background:#283149}.auth-card #authSubmit,.auth-card #guestBtn{width:100%;margin-top:10px}.feature-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:15px 0}.feature-content{padding:12px 2px;overflow:auto}.feature-row{padding:12px;border-bottom:1px solid var(--border-glass);display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}.feature-row button{background:#343d56;color:white;border:0;border-radius:6px;padding:6px 10px;cursor:pointer}
