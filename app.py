@@ -28,8 +28,10 @@ Open:
 
 import time
 import os
-import sqlite3
 from contextlib import contextmanager
+from dotenv import load_dotenv
+import psycopg
+from psycopg.rows import dict_row
 import hashlib
 import hmac
 import secrets
@@ -47,21 +49,41 @@ from crypto_service import (
 )
 
 
+load_dotenv()
+
 app = Flask(__name__)
 _secret_key = os.environ.get("SECRET_KEY")
 if not _secret_key and os.environ.get("RENDER"):
     raise RuntimeError("SECRET_KEY environment variable is required on Render")
 app.config["SECRET_KEY"] = _secret_key or "local-development-only-change-this-secret-key"
-app.config["DATABASE"] = os.environ.get("CRYPTOTRACKER_DB", os.path.join(os.path.dirname(__file__), "cryptotracker.db"))
+app.config["DATABASE_URL"] = os.environ.get("DATABASE_URL", "").strip()
+if not app.config["DATABASE_URL"]:
+    raise RuntimeError("DATABASE_URL is required. Set it in your local .env file or Render Environment.")
+
+
+class DatabaseConnection:
+    """Small compatibility wrapper for the existing qmark-style SQL calls."""
+    def __init__(self, connection):
+        self.connection = connection
+
+    def execute(self, query, params=()):
+        # Existing app queries use SQLite's ? placeholders. Translate them
+        # to psycopg's %s placeholders without changing query parameters.
+        query = query.replace("?", "%s")
+        return self.connection.execute(query, params)
 
 
 @contextmanager
 def db_conn():
-    conn = sqlite3.connect(app.config["DATABASE"])
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
+    conn = psycopg.connect(
+        app.config["DATABASE_URL"],
+        row_factory=dict_row,
+        connect_timeout=15,
+        application_name="CryptoTracker"
+    )
+    db = DatabaseConnection(conn)
     try:
-        yield conn
+        yield db
         conn.commit()
     except Exception:
         conn.rollback()
@@ -71,60 +93,56 @@ def db_conn():
 
 
 def init_db():
-    with db_conn() as db:
-        db.executescript("""
-        CREATE TABLE IF NOT EXISTS users (
-          id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE,
+    statements = [
+        """CREATE TABLE IF NOT EXISTS users (
+          id BIGSERIAL PRIMARY KEY, username TEXT NOT NULL UNIQUE,
           email TEXT NOT NULL UNIQUE, password_hash VARCHAR(256) NOT NULL,
-          is_admin INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
-        CREATE TABLE IF NOT EXISTS user_settings (
-          user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+          is_admin SMALLINT NOT NULL DEFAULT 0, created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )""",
+        """CREATE TABLE IF NOT EXISTS user_settings (
+          user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
           currency TEXT NOT NULL DEFAULT 'usd', page_size INTEGER NOT NULL DEFAULT 20,
-          auto_refresh INTEGER NOT NULL DEFAULT 0, refresh_interval INTEGER NOT NULL DEFAULT 60
-        );
-        CREATE TABLE IF NOT EXISTS watchlist (
-          id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          auto_refresh SMALLINT NOT NULL DEFAULT 0, refresh_interval INTEGER NOT NULL DEFAULT 60
+        )""",
+        """CREATE TABLE IF NOT EXISTS watchlist (
+          id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
           coin_id TEXT NOT NULL, coin_name TEXT NOT NULL, coin_symbol TEXT NOT NULL,
-          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(user_id, coin_id)
-        );
-        CREATE TABLE IF NOT EXISTS holdings (
-          id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(user_id, coin_id)
+        )""",
+        """CREATE TABLE IF NOT EXISTS holdings (
+          id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
           coin_id TEXT NOT NULL, coin_name TEXT NOT NULL, coin_symbol TEXT NOT NULL,
-          quantity REAL NOT NULL, buy_price REAL NOT NULL, currency TEXT NOT NULL DEFAULT 'usd',
-          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
-        CREATE TABLE IF NOT EXISTS alerts (
-          id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-          coin_id TEXT NOT NULL, coin_name TEXT NOT NULL, target_price REAL NOT NULL,
+          quantity DOUBLE PRECISION NOT NULL, buy_price DOUBLE PRECISION NOT NULL,
+          currency TEXT NOT NULL DEFAULT 'usd', created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )""",
+        """CREATE TABLE IF NOT EXISTS alerts (
+          id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          coin_id TEXT NOT NULL, coin_name TEXT NOT NULL, target_price DOUBLE PRECISION NOT NULL,
           direction TEXT NOT NULL CHECK(direction IN ('above','below')), currency TEXT NOT NULL DEFAULT 'usd',
-          is_triggered INTEGER NOT NULL DEFAULT 0, triggered_at TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
-        CREATE TABLE IF NOT EXISTS activity_log (
-          id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-          action TEXT NOT NULL, details TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
-        """)
-        # Create the initial admin account once. Credentials can be overridden
-        # securely through ADMIN_USERNAME and ADMIN_PASSWORD environment vars.
+          is_triggered SMALLINT NOT NULL DEFAULT 0, triggered_at TIMESTAMPTZ,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )""",
+        """CREATE TABLE IF NOT EXISTS activity_log (
+          id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          action TEXT NOT NULL, details TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )"""
+    ]
+    with db_conn() as db:
+        for statement in statements:
+            db.execute(statement)
         admin_username = os.environ.get("ADMIN_USERNAME", "admin").strip()
         admin_email = os.environ.get("ADMIN_EMAIL", "admin@cryptotracker.local").strip().lower()
         admin_password = os.environ.get("ADMIN_PASSWORD", "Admin@12345")
         existing_admin = db.execute("SELECT id FROM users WHERE username=?", (admin_username,)).fetchone()
         if not existing_admin:
-            db.execute(
-                "INSERT INTO users(username,email,password_hash,is_admin) VALUES(?,?,?,1)",
+            row = db.execute(
+                "INSERT INTO users(username,email,password_hash,is_admin) VALUES(?,?,?,1) RETURNING id",
                 (admin_username, admin_email, hash_password(admin_password))
-            )
-            admin_id = db.execute("SELECT id FROM users WHERE username=?", (admin_username,)).fetchone()[0]
-            db.execute("INSERT OR IGNORE INTO user_settings(user_id) VALUES(?)", (admin_id,))
+            ).fetchone()
+            db.execute("INSERT INTO user_settings(user_id) VALUES(?) ON CONFLICT(user_id) DO NOTHING", (row["id"],))
         else:
-            # Ensure the configured bootstrap account remains an administrator
-            # and its configured credentials work consistently after redeploy.
-            db.execute(
-                "UPDATE users SET is_admin=1, email=?, password_hash=? WHERE username=?",
-                (admin_email, hash_password(admin_password), admin_username)
-            )
+            # Preserve an imported administrator's existing email and password hash.
+            db.execute("UPDATE users SET is_admin=1 WHERE username=?", (admin_username,))
 
 
 def hash_password(password):
@@ -155,8 +173,12 @@ login_manager = LoginManager(app)
 
 @login_manager.user_loader
 def load_user(user_id):
+    try:
+        numeric_user_id = int(user_id)
+    except (TypeError, ValueError):
+        return None
     with db_conn() as db:
-        row = db.execute("SELECT id,username,email,is_admin FROM users WHERE id=?", (user_id,)).fetchone()
+        row = db.execute("SELECT id,username,email,is_admin FROM users WHERE id=?", (numeric_user_id,)).fetchone()
     return User(row) if row else None
 
 @login_manager.unauthorized_handler
@@ -878,14 +900,14 @@ def api_register():
         return jsonify({"success": False, "error": "Enter a username (3+ chars), valid email and password (8+ chars)."}), 400
     try:
         with db_conn() as db:
-            cur = db.execute("INSERT INTO users(username,email,password_hash) VALUES(?,?,?)", (username, email.lower(), hash_password(password)))
-            uid = cur.lastrowid
+            row = db.execute("INSERT INTO users(username,email,password_hash) VALUES(?,?,?) RETURNING id", (username, email.lower(), hash_password(password))).fetchone()
+            uid = row["id"]
             db.execute("INSERT INTO user_settings(user_id) VALUES(?)", (uid,))
             db.execute("INSERT INTO activity_log(user_id,action,details) VALUES(?,?,?)", (uid, "Registered", "Account created"))
         session.clear(); session["user_id"] = uid
         login_user(User({"id":uid,"username":username,"email":email.lower(),"is_admin":0}))
         return jsonify({"success": True, "message": "Account created"})
-    except sqlite3.IntegrityError:
+    except psycopg.IntegrityError:
         return jsonify({"success": False, "error": "Username or email already exists."}), 409
 
 
@@ -964,7 +986,7 @@ def api_watchlist():
         if request.method == "POST":
             d = request.get_json(silent=True) or {}
             if not d.get("coin_id"): return jsonify({"success":False,"error":"coin_id is required"}),400
-            db.execute("INSERT OR IGNORE INTO watchlist(user_id,coin_id,coin_name,coin_symbol) VALUES(?,?,?,?)", (uid,str(d["coin_id"]),str(d.get("name",d["coin_id"])),str(d.get("symbol",""))))
+            db.execute("INSERT INTO watchlist(user_id,coin_id,coin_name,coin_symbol) VALUES(?,?,?,?) ON CONFLICT(user_id,coin_id) DO NOTHING", (uid,str(d["coin_id"]),str(d.get("name",d["coin_id"])),str(d.get("symbol",""))))
             db.execute("INSERT INTO activity_log(user_id,action,details) VALUES(?,?,?)", (uid, "Watchlist add", str(d.get("name",d["coin_id"]))))
         elif request.method == "DELETE":
             coin_id = request.args.get("coin_id", "")
