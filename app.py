@@ -48,20 +48,11 @@ from crypto_service import (
 
 
 app = Flask(__name__)
-secret_key = os.environ.get("SECRET_KEY")
-if not secret_key:
-    # Allow local development, but never silently use a predictable production key.
-    if os.environ.get("RENDER") or os.environ.get("FLASK_ENV") == "production":
-        raise RuntimeError("SECRET_KEY environment variable is required in production")
-    secret_key = "local-development-only-change-this-key"
-app.config["SECRET_KEY"] = secret_key
-
-DATABASE_PATH = os.environ.get(
-    "CRYPTOTRACKER_DB",
-    os.path.join(os.path.dirname(__file__), "cryptotracker.db")
-)
-os.makedirs(os.path.dirname(os.path.abspath(DATABASE_PATH)), exist_ok=True)
-app.config["DATABASE"] = DATABASE_PATH
+_secret_key = os.environ.get("SECRET_KEY")
+if not _secret_key and os.environ.get("RENDER"):
+    raise RuntimeError("SECRET_KEY environment variable is required on Render")
+app.config["SECRET_KEY"] = _secret_key or "local-development-only-change-this-secret-key"
+app.config["DATABASE"] = os.environ.get("CRYPTOTRACKER_DB", os.path.join(os.path.dirname(__file__), "cryptotracker.db"))
 
 
 @contextmanager
@@ -114,6 +105,26 @@ def init_db():
           action TEXT NOT NULL, details TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
         """)
+        # Create the initial admin account once. Credentials can be overridden
+        # securely through ADMIN_USERNAME and ADMIN_PASSWORD environment vars.
+        admin_username = os.environ.get("ADMIN_USERNAME", "admin").strip()
+        admin_email = os.environ.get("ADMIN_EMAIL", "admin@cryptotracker.local").strip().lower()
+        admin_password = os.environ.get("ADMIN_PASSWORD", "Admin@12345")
+        existing_admin = db.execute("SELECT id FROM users WHERE username=?", (admin_username,)).fetchone()
+        if not existing_admin:
+            db.execute(
+                "INSERT INTO users(username,email,password_hash,is_admin) VALUES(?,?,?,1)",
+                (admin_username, admin_email, hash_password(admin_password))
+            )
+            admin_id = db.execute("SELECT id FROM users WHERE username=?", (admin_username,)).fetchone()[0]
+            db.execute("INSERT OR IGNORE INTO user_settings(user_id) VALUES(?)", (admin_id,))
+        else:
+            # Ensure the configured bootstrap account remains an administrator
+            # and its configured credentials work consistently after redeploy.
+            db.execute(
+                "UPDATE users SET is_admin=1, email=?, password_hash=? WHERE username=?",
+                (admin_email, hash_password(admin_password), admin_username)
+            )
 
 
 def hash_password(password):
@@ -310,13 +321,12 @@ def dataframe_records(df):
 
 
 def validate_currency(currency):
-    currency = str(currency or "").lower().strip()
 
-    # Refresh the supported list when needed; use the bundled list if
-    # CoinGecko is temporarily unavailable.
-    currencies = get_supported_currencies()
-    if currency not in currencies:
+    currency = currency.lower().strip()
+
+    if currency not in SUPPORTED_CURRENCIES:
         return None
+
     return currency
 
 
@@ -388,11 +398,9 @@ def get_cached_market_data(currency, force_refresh=False):
         # Re-check the cache - another thread may have already
         # fetched and saved it while we were waiting for the lock.
         with cache_lock:
-            if currency in CACHE:
+            if currency in CACHE and not force_refresh:
                 cached_item = CACHE[currency]
                 cache_age = time.time() - cached_item["timestamp"]
-                # Even forced refreshes reuse data another concurrent request
-                # has just fetched while this request waited for the lock.
                 if cache_age < CACHE_DURATION:
                     print(
                         f"[CACHE HIT] Using cached "
@@ -786,23 +794,17 @@ def api_refresh():
         }), 400
 
 
-    # Keep stale data until a fresh response succeeds. If CoinGecko
-    # rate-limits the request, get_cached_market_data returns the old cache.
-    df, error = get_cached_market_data(currency, force_refresh=True)
-
-    if error:
-        return jsonify({
-            "success": False,
-            "error": error,
-            "cached_data_available": currency in CACHE
-        }), 503
+    # Do not delete the last known-good cache. The next normal data request
+    # refreshes expired data and retains the old copy if CoinGecko rate-limits.
+    with cache_lock:
+        cached = CACHE.get(currency)
+        cache_age = int(time.time() - cached["timestamp"]) if cached else None
 
     return jsonify({
         "success": True,
-        "message": f"{currency.upper()} market data refreshed.",
-        "currency": currency,
-        "count": len(df),
-        "data": dataframe_records(df)
+        "message": f"Refresh checked for {currency.upper()}. Existing cached data is preserved.",
+        "cached": bool(cached),
+        "cache_age_seconds": cache_age
     })
 
 
@@ -1064,7 +1066,7 @@ def api_admin_users():
         me=db.execute("SELECT is_admin FROM users WHERE id=?",(session["user_id"],)).fetchone()
         if not me or not me["is_admin"]: return jsonify({"success":False,"error":"Admin access required"}),403
         rows=db.execute("SELECT id,username,email,is_admin,created_at FROM users ORDER BY id DESC").fetchall()
-    return jsonify({"success":True,"data":[dict(r) for r in rows]})
+    return jsonify({"success":True,"total_users":len(rows),"data":[dict(r) for r in rows]})
 
 
 # ============================================================
